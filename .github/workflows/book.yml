@@ -1,0 +1,31 @@
+# 体育館の枠を予約する（先着）。LINEの「予約 …」や、手動（Actions → book → Run workflow）から動かす。
+# 結果は LINE で届く。dry_run を true にすると、内容確認の画面で止める（申込しない）。
+name: book
+on:
+  workflow_dispatch:
+    inputs:
+      facility: { description: "市立 / 勤労者 / 諸富", required: true }
+      date:     { description: "利用日（例 2027-01-09）", required: true }
+      men:      { description: "全面 / 1/2面 / 1/2面A など", required: true, default: "1/2面" }
+      start:    { description: "開始（例 18:00）", required: true }
+      end:      { description: "終了（例 20:00）", required: true }
+      dry_run:  { description: "試し運転（申込しない）", type: boolean, default: false }
+concurrency: book
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - run: >
+          python book.py --facility "${{ inputs.facility }}" --date "${{ inputs.date }}" --men "${{ inputs.men }}"
+          --start "${{ inputs.start }}" --end "${{ inputs.end }}" ${{ inputs.dry_run && '--dry-run' || '' }}
+        env:
+          SAGA_ID: ${{ secrets.SAGA_ID }}
+          SAGA_PW: ${{ secrets.SAGA_PW }}
+          LINE_BOT_TOKEN: ${{ secrets.LINE_BOT_TOKEN }}
+          LINE_TO: ${{ secrets.LINE_TO }}
