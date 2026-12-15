@@ -45,8 +45,22 @@ def creds():
     return uid, pw
 
 
+def local_line_settings():
+    """このPCで動かすとき用：トークンは当番表GASの設定ファイルから、送り先は江本さんのLINE"""
+    try:
+        src = open('D:/Claude/当番表_GAS/config.gs', encoding='utf-8').read()
+        tok = re.search(r"LINE_CHANNEL_TOKEN:\s*'([^']+)'", src).group(1)
+        site = open('D:/Claude/kouno-mbc-site/wrangler.toml', encoding='utf-8').read()
+        to = re.search(r'ADMIN_LINE_IDS = "(U[0-9a-f]+)', site).group(1)   # 江本さんのLINE（サイトの管理者）
+        return tok, to
+    except Exception:
+        return None, None
+
+
 def push_line(text):
     token, to = os.environ.get('LINE_BOT_TOKEN'), os.environ.get('LINE_TO')
+    if not token or not to:
+        token, to = local_line_settings()
     print('---- LINE ----\n' + text)
     if not token or not to:
         return
