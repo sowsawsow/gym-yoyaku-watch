@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: "0 * * * *"     # 毎時0分（UTC。日本時間でも毎時）
   workflow_dispatch:
+  push:                     # 手順やプログラムを直したときも1回動く
+    branches: [main]
+    paths: [book.py, book_many.py, .github/workflows/book_many.yml]
 concurrency: book_many
 jobs:
   book:
