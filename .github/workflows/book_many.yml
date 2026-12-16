@@ -1,0 +1,29 @@
+# 1/5〜1/11（1/10除く）の体育館を、1時間おきに確かめて予約する（book_many.py）。
+# 取れた日は booked.json に記録してキャッシュで引き継ぐ。結果はスプレッドシート「体育館予約の記録」に残す。
+name: book_many
+on:
+  schedule:
+    - cron: "0 * * * *"     # 毎時0分（UTC。日本時間でも毎時）
+  workflow_dispatch:
+concurrency: book_many
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright jpholiday && python -m playwright install --with-deps chromium
+      - uses: actions/cache@v4
+        with:
+          path: booked.json
+          key: booked-${{ github.run_id }}
+          restore-keys: booked-
+      - run: python book_many.py
+        env:
+          SAGA_ID: ${{ secrets.SAGA_ID }}
+          SAGA_PW: ${{ secrets.SAGA_PW }}
+          GASLOG_URL: ${{ secrets.GASLOG_URL }}
+          GASLOG_KEY: ${{ secrets.GASLOG_KEY }}

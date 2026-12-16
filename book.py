@@ -74,10 +74,89 @@ class Fail(Exception):
     pass
 
 
+def minutes(hhmm):
+    h, m = hhmm.split(':')
+    return int(h) * 60 + int(m)
+
+
+def read_rows(pg):
+    """時間帯別の画面の表を読む：{面の名前: [各枠のセル]}, [(開始, 終了) or None]"""
+    rows, times = {}, []
+    for tbl in pg.query_selector_all('table'):
+        if tbl.query_selector('table'):
+            continue
+        trs = tbl.query_selector_all('tr')
+        if not trs:
+            continue
+        head = [c.inner_text().strip().replace('\n', '') for c in trs[0].query_selector_all('td,th')]
+        if not head or '年' not in head[0]:
+            continue
+        times = []
+        for h in head[2:]:
+            t = re.findall(r'(\d{1,2}:\d{2})', h)
+            times.append((t[0].zfill(5), t[1].zfill(5)) if len(t) == 2 else None)
+        for tr in trs[1:]:
+            tds = tr.query_selector_all('td')
+            if len(tds) >= 3:
+                rows[tds[0].inner_text().strip()] = tds[2:]
+    return rows, times
+
+
+def choose(rows, times, a):
+    """取る面と枠を決める。
+    ・a.start〜a.end の中で、続けて a.min_minutes 分以上空いている所（長い方・早い方を優先）
+    ・a.men が「全面」なら全面、それ以外は半面（「1/2面」「半面（北/南）」）
+    ・半面がだめで a.quarter なら、1/4面を2つ、同じ時間で"""
+    start, end = a.start.zfill(5), a.end.zfill(5)
+    win = [i for i, tm in enumerate(times) if tm and tm[0] >= start and tm[1] <= end]
+    need = a.min_minutes or (minutes(end) - minutes(start))
+
+    def free(men):
+        return {i for i in win if rows[men][i].query_selector('a') and rows[men][i].inner_text().strip() == '○'}
+
+    def best_run(idx):
+        runs, cur = [], []
+        for i in win:
+            if i in idx and (not cur or times[cur[-1]][1] == times[i][0]):
+                cur.append(i)
+            else:
+                if cur:
+                    runs.append(cur)
+                cur = [i] if i in idx else []
+        if cur:
+            runs.append(cur)
+        runs = [r for r in runs if minutes(times[r[-1]][1]) - minutes(times[r[0]][0]) >= need]
+        return max(runs, key=lambda r: (len(r), -r[0])) if runs else None
+
+    want = nfkc(a.men)
+    if want.startswith('全面'):
+        names = [m for m in rows if nfkc(m).startswith('全面')]
+    else:
+        names = [m for m in rows if nfkc(m).startswith('1/2面') or nfkc(m).startswith('半面')]
+        if want not in ('1/2面', '半面'):          # 「1/2面A」のように面まで指定
+            names = [m for m in names if nfkc(m) == want] or names
+    cands = [(m, best_run(free(m))) for m in names]
+    cands = [(m, r) for m, r in cands if r]
+    if cands:
+        m, r = max(cands, key=lambda x: (len(x[1]), -x[1][0]))
+        return [(m, r)]
+    if getattr(a, 'quarter', False) and not want.startswith('全面'):
+        qs = [m for m in rows if nfkc(m).startswith('1/4面')]
+        best = None
+        for i1 in range(len(qs)):
+            for i2 in range(i1 + 1, len(qs)):
+                r = best_run(free(qs[i1]) & free(qs[i2]))
+                if r and (not best or len(r) > len(best[2])):
+                    best = (qs[i1], qs[i2], r)
+        if best:
+            return [(best[0], best[2]), (best[1], best[2])]
+    raise Fail(f'{a.start}〜{a.end} の中で、続けて{need}分以上空いている' + ('全面' if want.startswith('全面') else '半面') +
+               ('（1/4面2つも）' if getattr(a, 'quarter', False) else '') + 'がありません（面：' + ('、'.join(names) or 'なし') + '）')
+
+
 def book(a):
     fac, room = FACILITY[a.facility]
     day = dt.date.fromisoformat(a.date)
-    want_men = nfkc(a.men)
     with sync_playwright() as p:
         b = p.chromium.launch()
         pg = b.new_page(viewport={'width': 1280, 'height': 900}, locale='ja-JP')
@@ -117,49 +196,18 @@ def book(a):
             raise Fail(f'その日は空きがありません（表示：{sym}）')
         go(pg, '#' + cell.get_attribute('id'))
         go(pg, '#ucPCFooter_btnForward')
-        # 4) 時間帯：指定の面で start〜end の枠を全部選ぶ
-        rows = {}
-        times = []
-        for tbl in pg.query_selector_all('table'):
-            if tbl.query_selector('table'):
-                continue
-            trs = tbl.query_selector_all('tr')
-            if not trs:
-                continue
-            head = [c.inner_text().strip().replace('\n', '') for c in trs[0].query_selector_all('td,th')]
-            if not head or '年' not in head[0]:
-                continue
-            times = []
-            for h in head[2:]:
-                t = re.findall(r'(\d{1,2}:\d{2})', h)
-                times.append((t[0].zfill(5), t[1].zfill(5)) if len(t) == 2 else None)
-            for tr in trs[1:]:
-                tds = tr.query_selector_all('td')
-                if len(tds) < 3:
-                    continue
-                rows[tds[0].inner_text().strip()] = tds[2:]
-        start, end = a.start.zfill(5), a.end.zfill(5)
-        idx = [i for i, tm in enumerate(times) if tm and tm[0] >= start and tm[1] <= end]
-        if not idx or times[idx[0]][0] != start or times[idx[-1]][1] != end:
-            raise Fail(f'{start}〜{end} が枠の区切りと合いません（枠：' + '、'.join(f'{t[0]}〜{t[1]}' for t in times if t) + '）')
-        def free(tds):
-            return all(tds[i].query_selector('a') and tds[i].inner_text().strip() == '○' for i in idx)
-        cand = [m for m in rows if nfkc(m).startswith(want_men) or nfkc(m) == want_men]
-        pick = next((m for m in cand if free(rows[m])), None)
-        if not pick:
-            raise Fail(f'{a.men} で {start}〜{end} がすべて空いている面がありません（' + ('、'.join(cand) or '該当の面なし') + '）')
-        for i in idx:
-            go(pg, '#' + rows[pick][i].query_selector('a').get_attribute('id'))
-            # 押すと表が作り直されるので、選び直しのために取り直す
-            for tbl in pg.query_selector_all('table'):
-                if tbl.query_selector('table'):
-                    continue
-                for tr in tbl.query_selector_all('tr')[1:]:
-                    tds = tr.query_selector_all('td')
-                    if len(tds) >= 3 and tds[0].inner_text().strip() == pick:
-                        rows[pick] = tds[2:]
-        if not all('選択' in rows[pick][i].inner_text() for i in idx):
+        # 4) 時間帯：面と時間を決めて枠を選ぶ
+        rows, times = read_rows(pg)
+        plan = choose(rows, times, a)              # [(面, [枠の番号...]), ...]
+        for men, idxs in plan:
+            for i in idxs:
+                cur, _ = read_rows(pg)             # 押すたびに表が作り直されるので取り直す
+                go(pg, '#' + cur[men][i].query_selector('a').get_attribute('id'))
+        cur, _ = read_rows(pg)
+        if not all('選択' in cur[m][i].inner_text() for m, ids in plan for i in ids):
             raise Fail('枠の選択がうまくいきませんでした')
+        start, end = times[plan[0][1][0]][0], times[plan[0][1][-1]][1]
+        pick = '・'.join(m for m, _ in plan)
         go(pg, '#ucPCFooter_btnForward')
         # 5) 詳細申請
         if 'ShousaiShinsei' not in pg.url:
@@ -206,6 +254,8 @@ def main():
     ap.add_argument('--men', default='1/2面')
     ap.add_argument('--start', required=True)
     ap.add_argument('--end', required=True)
+    ap.add_argument('--min-minutes', type=int, default=0, help='続けて何分以上なら取るか（0なら start〜end 全部）')
+    ap.add_argument('--quarter', action='store_true', help='半面がだめなら1/4面を2つ')
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
     try:
